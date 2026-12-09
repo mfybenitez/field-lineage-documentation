@@ -325,7 +325,7 @@ flowchart TB
   n5 --> n6
 ```
 
-**Notes:** The end time is the later commit or rollback time, falling back to `raw_import_cache.transaction.create_dm`. The local time is calculated in `public.fact_transaction` using `public.dim_theater.theater_time_zone_name`, which `factTransaction.sql` joins to the `warehouse_loader.fact_transaction_base` row; the value is sourced from `raw_import_cache.postalCodeTimeZone.time_zone_name` via the theater dimension. It can be NULL for the Unknown theater. `theater_key` is set in `warehouse_loader.fact_transaction_base` where `raw_import_cache.transactionPerformanceAttribute.Theater_pkey = dim_theater.theater_id` and `transaction.Create_dm` is in [`effective_datetime`, `expiration_datetime`); unmatched rows use the Unknown theater row (`theater_id` NULL). Temporary ETL tables used to build `public.dim_theater`, excluded from the flow: `#temp_theater_raw_ranked_records`, `#temp_new_records_on_type2_columns`, `#temp_latest_updates_on_type1_columns`, `#temp_theater_type1totype2` and `#temp_purchase_channel_status`.
+**Notes:** The end time is the later commit or rollback time, falling back to `raw_import_cache.transaction.create_dm`. The local time is calculated in `public.fact_transaction` using `public.dim_theater.theater_time_zone_name`, which `factTransaction.sql` joins to the `warehouse_loader.fact_transaction_base` row; the value is sourced from `raw_import_cache.postalCodeTimeZone.time_zone_name` via the theater dimension. It is NULL whenever the theater has no time zone (`public.dim_theater.theater_time_zone_name` is NULL), which includes the Unknown theater and real theaters whose ZIP has no `raw_import_cache.postalCodeTimeZone` match. `theater_key` is set in `warehouse_loader.fact_transaction_base` where `raw_import_cache.transactionPerformanceAttribute.Theater_pkey = dim_theater.theater_id` and `transaction.Create_dm` is in [`effective_datetime`, `expiration_datetime`); unmatched rows use the Unknown theater row (`theater_id` NULL). Temporary ETL tables used to build `public.dim_theater`, excluded from the flow: `#temp_theater_raw_ranked_records`, `#temp_new_records_on_type2_columns`, `#temp_latest_updates_on_type1_columns`, `#temp_theater_type1totype2` and `#temp_purchase_channel_status`.
 
 <details>
 <summary>Lineage table for transaction_end_datetime_local</summary>
@@ -337,8 +337,8 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | create_dm | timestamp | Transaction start (UTC) | 2026-10-01 16:10:00 | Backend | [#L15](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L15); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] Extracted from MSSQL `tblTransaction.Create_dm`. |
 | `raw_import_cache.postalCodeTimeZone` | 1 row / postal_code | time_zone_name | varchar(50) | Theater time zone source for the dimension lookup | America/Los_Angeles | Third-party |  | [passthrough] No extract or copy SQL in the repo; `public.dim_theater` resolves the theater ZIP to this time zone. |
 | `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | transaction_end_datetime | timestamp | Transaction end (UTC) | 2026-10-01 16:11:05 | Derived | [#L213-L222](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransactionBase.sql#L213-L222) | [conditional] Later of commit or rollback (a tie goes to commit), else `transaction.Create_dm`. Commit joined if in [begin-10m, end+30d], rollback if in [begin-10m, end+1d]. |
-| `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | theater_time_zone_name | varchar(50) | Theater time zone used for the local end time | America/Los_Angeles | Third-party | [#L162-L163](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L162-L163) | [lookup] `public.dim_theater.theater_time_zone_name` joined on the base row's `theater_key` in `factTransaction.sql`; NULL for the Unknown theater. `theater_key` is set in `warehouse_loader.fact_transaction_base` where `raw_import_cache.transactionPerformanceAttribute.Theater_pkey = dim_theater.theater_id` and `transaction.Create_dm` is in [`effective_datetime`, `expiration_datetime`); unmatched rows use the Unknown theater row (`theater_id` NULL). |
-| `public.fact_transaction` | 1 row / transaction_guid | transaction_end_datetime_local | timestamp | End time in theater time zone | 2026-10-01 09:11:05 | Derived | [#L116-L117](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L116-L117) | [derived] `CONVERT_TIMEZONE(theater_time_zone_name, transaction_end_datetime)`, using the time zone from the base row's `dim_theater` join. NULL when the theater is Unknown. |
+| `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | theater_time_zone_name | varchar(50) | Theater time zone used for the local end time | America/Los_Angeles | Third-party | [#L162-L163](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L162-L163) | [lookup] `public.dim_theater.theater_time_zone_name` joined on the base row's `theater_key` in `factTransaction.sql`; NULL whenever the theater has no time zone, including the Unknown theater. `theater_key` is set in `warehouse_loader.fact_transaction_base` where `raw_import_cache.transactionPerformanceAttribute.Theater_pkey = dim_theater.theater_id` and `transaction.Create_dm` is in [`effective_datetime`, `expiration_datetime`); unmatched rows use the Unknown theater row (`theater_id` NULL). |
+| `public.fact_transaction` | 1 row / transaction_guid | transaction_end_datetime_local | timestamp | End time in theater time zone | 2026-10-01 09:11:05 | Derived | [#L116-L117](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L116-L117) | [derived] `CONVERT_TIMEZONE(theater_time_zone_name, transaction_end_datetime)`, using the time zone from the base row's `dim_theater` join. NULL whenever `theater_time_zone_name` is NULL, not only for the Unknown theater. |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | transaction_end_datetime_local | timestamp | End local | 2026-10-01 09:11:05 | Derived | [#L148](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L148) | [passthrough] Copies `public.fact_transaction.transaction_end_datetime_local`. |
 
 </details>
@@ -1634,7 +1634,7 @@ flowchart TB
   n3 --> n4
 ```
 
-**Notes:** `public.dim_transaction_type` joined to `public.fact_transaction`. Value column: `public.dim_transaction_type.transaction_type_id`.
+**Notes:** `public.dim_transaction_type` joined to `public.fact_transaction`. Value column: `public.dim_transaction_type.transaction_type_id`. Transactions whose `Transaction_tp` is `Subscription Purchase` (Alexa/fan-club) are excluded when `warehouse_loader.fact_transaction_base` is loaded (DE-11294), so they never reach `public.fact_transaction` or the analytics table, although the value can still exist in `public.dim_transaction_type`.
 
 <details>
 <summary>Lineage table for transaction_type_id</summary>
@@ -1644,7 +1644,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type (per-transaction source) | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`, half-hourly create_dm window. |
 | `raw_import_cache.transactionPayment` | 1 row / transaction_guid + payment_guid | transaction_tp | varchar(40) | Transaction type (dim seed only) | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/extractTicketingTables/transactionPayment.sql#L3); [#L33-L51](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/copyTicketingTables/transactionPayment.sql#L33-L51) | [passthrough] Seeds dim only (dimTransactionType L2-12). |
 | `raw_import_cache.transactionItem` | 1 row / transaction_guid + item_guid | transaction_tp | varchar(160) | Transaction type (dim seed only) | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L16-L18) | [passthrough] Seeds dim only (dimTransactionType L14-24). |
-| `public.fact_transaction` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L356-L357](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L356-L357) | [lookup] `public.dim_transaction_type.transaction_type_id` joined on `transaction_type_key`. New values are inserted as `MIN(TRIM(transaction_tp))` per `LOWER(TRIM())`, seeded from transactionPayment, transactionItem, then transaction. `transaction_type_key` is set in `warehouse_loader.fact_transaction_base` where `dim_transaction_type.transaction_type_id = raw_import_cache.transaction.Transaction_tp` (exact match); unmatched rows use the `transaction_type_id = ''` (Unknown) row. |
+| `public.fact_transaction` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L356-L357](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L356-L357) | [lookup] `public.dim_transaction_type.transaction_type_id` joined on `transaction_type_key`. New values are inserted as `MIN(TRIM(transaction_tp))` per `LOWER(TRIM())`, seeded from transactionPayment, transactionItem, then transaction. `transaction_type_key` is set in `warehouse_loader.fact_transaction_base` where `dim_transaction_type.transaction_type_id = raw_import_cache.transaction.Transaction_tp` (exact match); unmatched rows use the `transaction_type_id = ''` (Unknown) row. `Subscription Purchase` rows are excluded from the base load (DE-11294). |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L197](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L197) | [lookup] `ft.transaction_type_key = dim_transaction_type.transaction_type_key` (L356-357). |
 
 </details>
@@ -1664,7 +1664,7 @@ flowchart TB
   n3 --> n4
 ```
 
-**Notes:** `public.dim_transaction_type` joined to `public.fact_transaction`. Value column: `public.dim_transaction_type.transaction_type_name`.
+**Notes:** `public.dim_transaction_type` joined to `public.fact_transaction`. Value column: `public.dim_transaction_type.transaction_type_name`. Transactions whose `Transaction_tp` is `Subscription Purchase` (Alexa/fan-club) are excluded when `warehouse_loader.fact_transaction_base` is loaded (DE-11294), so they never reach `public.fact_transaction` or the analytics table, although the value can still exist in `public.dim_transaction_type`.
 
 <details>
 <summary>Lineage table for transaction_type_name</summary>
@@ -1674,7 +1674,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type (per-transaction source) | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`, half-hourly create_dm window. |
 | `raw_import_cache.transactionPayment` | 1 row / transaction_guid + payment_guid | transaction_tp | varchar(40) | Transaction type (dim seed only) | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/extractTicketingTables/transactionPayment.sql#L3); [#L33-L51](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/copyTicketingTables/transactionPayment.sql#L33-L51) | [passthrough] Seeds dim only (dimTransactionType L2-12). |
 | `raw_import_cache.transactionItem` | 1 row / transaction_guid + item_guid | transaction_tp | varchar(160) | Transaction type (dim seed only) | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L16-L18) | [passthrough] Seeds dim only (dimTransactionType L14-24). |
-| `public.fact_transaction` | 1 row / transaction_guid | transaction_type_name | varchar(40) | Transaction type name (same as the id) | POSS-Vista Ticket Purchase | Backend | [#L356-L357](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L356-L357) | [lookup] `public.dim_transaction_type.transaction_type_name` joined on `transaction_type_key`. Inserted with the same `MIN(TRIM(transaction_tp))` value as the id. `transaction_type_key` is set in `warehouse_loader.fact_transaction_base` where `dim_transaction_type.transaction_type_id = raw_import_cache.transaction.Transaction_tp` (exact match); unmatched rows use the `transaction_type_id = ''` (Unknown) row. |
+| `public.fact_transaction` | 1 row / transaction_guid | transaction_type_name | varchar(40) | Transaction type name (same as the id) | POSS-Vista Ticket Purchase | Backend | [#L356-L357](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L356-L357) | [lookup] `public.dim_transaction_type.transaction_type_name` joined on `transaction_type_key`. Inserted with the same `MIN(TRIM(transaction_tp))` value as the id. `transaction_type_key` is set in `warehouse_loader.fact_transaction_base` where `dim_transaction_type.transaction_type_id = raw_import_cache.transaction.Transaction_tp` (exact match); unmatched rows use the `transaction_type_id = ''` (Unknown) row. `Subscription Purchase` rows are excluded from the base load (DE-11294). |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | transaction_type_name | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L198](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L198) | [lookup] `ft.transaction_type_key = dim_transaction_type.transaction_type_key` (L356-357). |
 
 </details>
@@ -2075,7 +2075,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`; selects the transaction type key in the base load. |
 | `public.fact_transaction_item` | 1 row / transaction_guid + item_guid | item_count; sales_fee_amount; reserved_fee_amount; card_fee_amount; shipping_fee_amount; admissions_count | integer; numeric(19,4); numeric(19,4); numeric(19,4); numeric(19,4); numeric(10,4) | Item fee components | 2 / 2.50 | Backend | [factTransactionItem.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransactionItem.sql) | [passthrough] Renames the raw columns. |
 | `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type used to gate the item aggregate | POSS-Vista Ticket Purchase | Backend | [#L160-L161](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L160-L161) | [lookup/conditional] `public.dim_transaction_type.transaction_type_id` joined on the base row's `transaction_type_key` in `factTransaction.sql`; `warehouse_loader.fact_transaction_item_aggregate` is joined only when it is not `'Refund'`, so refund rows get NULL. The base table also supplies the rows loaded into `public.fact_transaction`. |
-| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_fees_amount | numeric(19,4) | Total item fees | 5.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] SUM(item_count*admissions_count*(COALESCE(sales_fee,0)+COALESCE(reserved_fee,0)+COALESCE(card_fee,0)+COALESCE(shipping_fee,0))), Donation lines excluded. |
+| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_fees_amount | numeric(19,4) | Total item fees | 5.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] `SUM(item_count*admissions_count*(COALESCE(sales_fee,0)+COALESCE(reserved_fee,0)+COALESCE(card_fee,0)+COALESCE(shipping_fee,0)))`, Donation lines excluded. |
 | `public.fact_transaction` | 1 row / transaction_guid | sales_fee_amount | numeric(19,4) | Sales + reserved + card + shipping fees | 5.00 | Derived | [#L124](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L124) | [lookup] ftia.item_fees_amount; NULL on Refund rows. |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | sales_fee_amount | numeric(19,4) | Sales fee | 5.00 | Derived | [#L289](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L289) | [passthrough] Copies `sales_fee_amount` from `public.fact_transaction`. |
 
@@ -2111,7 +2111,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`; selects the transaction type key in the base load. |
 | `public.fact_transaction_item` | 1 row / transaction_guid + item_guid | item_count; waived_sales_fee_amount; admissions_count | integer; numeric(19,4); numeric(10,4) | Item quantities and waived fee | 2; 1.50; 1 | Backend | [factTransactionItem.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransactionItem.sql) | [passthrough] Copies the `raw_import_cache.transactionItem` values under renamed columns; inner join to `warehouse_loader.fact_transaction_base`. |
 | `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type used to gate the item aggregate | POSS-Vista Ticket Purchase | Backend | [#L160-L161](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L160-L161) | [lookup/conditional] `public.dim_transaction_type.transaction_type_id` joined on the base row's `transaction_type_key` in `factTransaction.sql`; `warehouse_loader.fact_transaction_item_aggregate` is joined only when it is not `'Refund'`, so refund rows get NULL. The base table also supplies the rows loaded into `public.fact_transaction`. |
-| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | fee_waiver_item_count | integer | Admissions with fee waived | 2 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate/conditional] SUM(CASE WHEN waived_sales_fee_amount>0 THEN item_count*admissions_count ELSE 0 END), non-Donation. |
+| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | fee_waiver_item_count | integer | Admissions with fee waived | 2 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate/conditional] `SUM(CASE WHEN waived_sales_fee_amount>0 THEN item_count*admissions_count ELSE 0 END)`, non-Donation. |
 | `public.fact_transaction` | 1 row / transaction_guid | waived_sales_fee_ticket_count | integer | Waived-fee ticket count | 2 | Derived | [#L128](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L128) | [lookup] NULL on refunds. |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | waived_sales_fee_ticket_count | numeric(19,4) | Waived sales fee ticket count | 2 | Derived | [#L290](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L290) | [passthrough] Copies `waived_sales_fee_ticket_count` from `public.fact_transaction`. |
 
@@ -2225,7 +2225,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`; selects the transaction type key in the base load. |
 | `public.fact_transaction_item` | 1 row / transaction_guid + item_guid | item_count; item_amount; source_item_type | integer; numeric(19,4); varchar(160) | Qty and unit price | 2 / 17.50 | Backend | [factTransactionItem.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransactionItem.sql) | [passthrough] Copies the `raw_import_cache.transactionItem` values under renamed columns; inner join to `warehouse_loader.fact_transaction_base`. |
 | `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type used to gate the item aggregate | POSS-Vista Ticket Purchase | Backend | [#L160-L161](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L160-L161) | [lookup/conditional] `public.dim_transaction_type.transaction_type_id` joined on the base row's `transaction_type_key` in `factTransaction.sql`; `warehouse_loader.fact_transaction_item_aggregate` is joined only when it is not `'Refund'`, so refund rows get NULL. The base table also supplies the rows loaded into `public.fact_transaction`. |
-| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_sales_amount | numeric(19,4) | Ticket sales | 35.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] SUM(item_count*item_amount), Donation lines excluded. |
+| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_sales_amount | numeric(19,4) | Ticket sales | 35.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] `SUM(item_count*item_amount)`, Donation lines excluded. |
 | `public.fact_transaction` | 1 row / transaction_guid | ticket_sales_amount | numeric(19,4) | Ticket sales | 35.00 | Derived | [#L130](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L130) | [lookup] NULL on refunds. |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | ticket_sales_amount | numeric(19,4) | Ticket sales amount | 35.00 | Derived | [#L294](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L294) | [passthrough] Copies `ticket_sales_amount` from `public.fact_transaction`. |
 
@@ -2261,7 +2261,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`; selects the transaction type key in the base load. |
 | `public.fact_transaction_item` | 1 row / transaction_guid + item_guid | item_count; waived_sales_fee_amount; admissions_count | integer; numeric(19,4); numeric(10,4) | Item amounts | 1.50 | Backend | [factTransactionItem.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransactionItem.sql) | [passthrough] Copies the `raw_import_cache.transactionItem` values under renamed columns; inner join to `warehouse_loader.fact_transaction_base`. |
 | `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type used to gate the item aggregate | POSS-Vista Ticket Purchase | Backend | [#L160-L161](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L160-L161) | [lookup/conditional] `public.dim_transaction_type.transaction_type_id` joined on the base row's `transaction_type_key` in `factTransaction.sql`; `warehouse_loader.fact_transaction_item_aggregate` is joined only when it is not `'Refund'`, so refund rows get NULL. The base table also supplies the rows loaded into `public.fact_transaction`. |
-| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_waived_sales_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] SUM(item_count*admissions_count*amount), non-Donation, no COALESCE. |
+| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_waived_sales_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] `SUM(item_count*admissions_count*amount)`, non-Donation, no COALESCE. |
 | `public.fact_transaction` | 1 row / transaction_guid | waived_sales_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [#L126](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L126) | [lookup] NULL on refunds. |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | waived_sales_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [#L295](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L295) | [passthrough] Copies `waived_sales_fee_amount` from `public.fact_transaction`. |
 
@@ -2297,7 +2297,7 @@ flowchart TB
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Transaction_tp | varchar(40) | Transaction type | POSS-Vista Ticket Purchase | Backend | [#L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] MSSQL `tblTransaction.Transaction_tp`; selects the transaction type key in the base load. |
 | `public.fact_transaction_item` | 1 row / transaction_guid + item_guid | item_count; surcharge_fee_amount; admissions_count | integer; numeric(19,4); numeric(10,4) | Item amounts | 1.50 | Backend | [factTransactionItem.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransactionItem.sql) | [passthrough] Copies the `raw_import_cache.transactionItem` values under renamed columns; inner join to `warehouse_loader.fact_transaction_base`. |
 | `warehouse_loader.fact_transaction_base` | 1 row / transaction_guid | transaction_type_id | varchar(40) | Transaction type used to gate the item aggregate | POSS-Vista Ticket Purchase | Backend | [#L160-L161](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L160-L161) | [lookup/conditional] `public.dim_transaction_type.transaction_type_id` joined on the base row's `transaction_type_key` in `factTransaction.sql`; `warehouse_loader.fact_transaction_item_aggregate` is joined only when it is not `'Refund'`, so refund rows get NULL. The base table also supplies the rows loaded into `public.fact_transaction`. |
-| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_surcharge_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] SUM(item_count*admissions_count*amount), non-Donation, no COALESCE. |
+| `warehouse_loader.fact_transaction_item_aggregate` | 1 row / transaction_guid | item_surcharge_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [factTransactionItemAggregate.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/factTransactionItemAggregate.sql) | [aggregate] `SUM(item_count*admissions_count*amount)`, non-Donation, no COALESCE. |
 | `public.fact_transaction` | 1 row / transaction_guid | surcharge_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [#L125](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_2_facts/factTransaction.sql#L125) | [lookup] NULL on refunds. |
 | `analytics.transactions_data_source` | 1 row / transaction_guid | surcharge_fee_amount | numeric(19,4) | Total | 3.00 | Derived | [#L297](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L297) | [passthrough] Copies `surcharge_fee_amount` from `public.fact_transaction`. |
 
@@ -2487,7 +2487,7 @@ flowchart TB
   n2 --> n3
 ```
 
-**Notes:** `public.dim_property` is joined to `public.fact_transaction`. A refund with blank `Property_nm` uses the parent purchase property. The dimension maps blank or known Fandango aliases to `Fandango USA`; `Fandango` is normalized to `Fandango USA` for the property ID. Dimension value column(s): `public.dim_property.property_id`.
+**Notes:** `public.dim_property` is joined to `public.fact_transaction`. A refund with blank `Property_nm` uses the parent purchase property. Since DE-12108 (merged Nov 25 and Dec 1, 2026), both `Fandango` and `Fandango USA` map to the property ID `Fandango US`. Rows loaded before that change keep the old value, `Fandango USA`. Dimension value column(s): `public.dim_property.property_id`.
 
 <details>
 <summary>Lineage table for property_id</summary>
@@ -2496,8 +2496,8 @@ flowchart TB
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | Property_nm | varchar(60) | Property on the transaction | Fandango | Backend | [#L19](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L19); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`. |
 | `raw_import_cache.refund` | 1 row / refund line (Refund_GUID + Transaction_GUID) | Refund_GUID; Transaction_GUID | varchar; varchar | Refund→parent purchase mapping | — | Backend | [#L3-L4](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/extractTicketingTables/refund.sql#L3-L4); [#L18-L20](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/copyTicketingTables/refund.sql#L18-L20) | [lookup] Supplies the refund-to-purchase mapping only. |
-| `public.fact_transaction` | 1 row / transaction_guid | property_id | varchar(60) | Property id | Fandango USA | Backend | [#L364-L365](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L364-L365) | [lookup/conditional] `public.dim_property.property_id` joined on `property_key`. The dimension inserts `TRIM(Property_nm)` with `Fandango` mapped to `Fandango USA`. `property_key` is set in `warehouse_loader.fact_transaction_base`: a refund with blank `Property_nm` uses its parent purchase's `Property_nm` (through `raw_import_cache.refund`), `Fandango` is mapped to `Fandango USA`, and unmatched values use the `property_id = ''` row. |
-| `analytics.transactions_data_source` | 1 row / transaction_guid | property_id | varchar(60) | Property id | Fandango USA | Backend | [#L304](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L304) | [lookup] dim_property.property_id. |
+| `public.fact_transaction` | 1 row / transaction_guid | property_id | varchar(60) | Property id | Fandango US | Backend | [#L364-L365](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L364-L365) | [lookup/conditional] `public.dim_property.property_id` joined on `property_key`. The dimension inserts `TRIM(Property_nm)`, with `Fandango` and `Fandango USA` mapped to `Fandango US` since DE-12108; rows loaded before that change keep `Fandango USA`. `property_key` is set in `warehouse_loader.fact_transaction_base`: a refund with blank `Property_nm` uses its parent purchase's `Property_nm` (through `raw_import_cache.refund`), `Fandango` and `Fandango USA` are mapped to `Fandango US` (since DE-12108), and unmatched values use the `property_id = ''` row. |
+| `analytics.transactions_data_source` | 1 row / transaction_guid | property_id | varchar(60) | Property id | Fandango US | Backend | [#L304](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/ticketing_transformation_half_hourly/sql/tier_4_analytics_and_reports/analyticsTransactionsDataSource.sql#L304) | [lookup] dim_property.property_id. |
 
 </details>
 
@@ -2598,26 +2598,29 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`public.fact_transaction`"]
-  n4["`public.fact_sales_fee_tax`"]
-  n5["`analytics.transactions_data_source`"]
-  n0 --> n4
-  n1 --> n4
-  n2 --> n3
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`public.fact_transaction`"]
+  n5["`public.fact_sales_fee_tax`"]
+  n6["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n5
+  n2 --> n5
   n3 --> n4
   n4 --> n5
+  n5 --> n6
 ```
 
-**Notes:** Temporary `#NEW_TRANSACTIONS` (line item 1, latest load_date per document, matched to `public.fact_transaction`) supports the tax load, and `#transactionSalesTax` (180-day lag window) supports the Analytics update; both are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** Temporary `#NEW_TRANSACTIONS` (line item 1, latest load_date per document, matched to `public.fact_transaction`) supports the tax load, and `#transactionSalesTax` (180-day lag window) supports the Analytics update; both are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for sales_fee_tax_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Staged Vertex rows | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Loaded from `data_lake.salestaxtransaction` (Vertex results) where status='OK', document_number is not like `%_con`/`%_tkt`, and load_date > last_max_date; `document_number` is upper-cased. Unmatched rows are kept in `_unmatched` and retried next run. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Unmatched Vertex rows, retried each run | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Earlier staged rows with no matching `public.fact_transaction`; unioned with the stage (excluding `%_CON`/`%_TKT`), retried each run and deleted once matched. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -2631,32 +2634,35 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`raw_import_cache.refund`"]
-  n4["`public.fact_transaction`"]
-  n5["`public.fact_sales_fee_tax (refund row)`"]
-  n6["`public.fact_return`"]
-  n7["`public.fact_sales_fee_tax (purchase row)`"]
-  n8["`analytics.transactions_data_source`"]
-  n0 --> n5
-  n1 --> n5
-  n2 --> n4
-  n3 --> n6
-  n4 --> n5
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`raw_import_cache.refund`"]
+  n5["`public.fact_transaction`"]
+  n6["`public.fact_sales_fee_tax (refund row)`"]
+  n7["`public.fact_return`"]
+  n8["`public.fact_sales_fee_tax (purchase row)`"]
+  n9["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n6
+  n2 --> n6
+  n3 --> n5
+  n4 --> n7
   n5 --> n6
-  n6 --> n7
+  n6 --> n8
   n7 --> n8
+  n8 --> n9
 ```
 
-**Notes:** This is a purchase-row rollup through `public.fact_return` (the same UPDATE is repeated over `public.fact_concession_return` for concession purchases). Line-item-1 rows reach `public.fact_sales_fee_tax` through temporary `#NEW_TRANSACTIONS`; temporary `#transactionSalesTax` supports the Analytics update. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** This is a purchase-row rollup through `public.fact_return` (the same UPDATE is repeated over `public.fact_concession_return` for concession purchases). Line-item-1 rows reach `public.fact_sales_fee_tax` through temporary `#NEW_TRANSACTIONS`; temporary `#transactionSalesTax` supports the Analytics update. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for returned_sales_fee_tax_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Staged Vertex rows | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Loaded from `data_lake.salestaxtransaction` (Vertex results) where status='OK', document_number is not like `%_con`/`%_tkt`, and load_date > last_max_date; `document_number` is upper-cased. Unmatched rows are kept in `_unmatched` and retried next run. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Unmatched Vertex rows, retried each run | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Earlier staged rows with no matching `public.fact_transaction`; unioned with the stage (excluding `%_CON`/`%_TKT`), retried each run and deleted once matched. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -2673,26 +2679,29 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`public.fact_transaction`"]
-  n4["`public.fact_sales_fee_tax`"]
-  n5["`analytics.transactions_data_source`"]
-  n0 --> n4
-  n1 --> n4
-  n2 --> n3
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`public.fact_transaction`"]
+  n5["`public.fact_sales_fee_tax`"]
+  n6["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n5
+  n2 --> n5
   n3 --> n4
   n4 --> n5
+  n5 --> n6
 ```
 
-**Notes:** Temporary `#NEW_TRANSACTIONS` (line item 1, latest load_date per document, matched to `public.fact_transaction`) supports the tax load, and `#transactionSalesTax` (180-day lag window) supports the Analytics update; both are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** Temporary `#NEW_TRANSACTIONS` (line item 1, latest load_date per document, matched to `public.fact_transaction`) supports the tax load, and `#transactionSalesTax` (180-day lag window) supports the Analytics update; both are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for sales_fee_tax_return_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Staged Vertex rows | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Loaded from `data_lake.salestaxtransaction` (Vertex results) where status='OK', document_number is not like `%_con`/`%_tkt`, and load_date > last_max_date; `document_number` is upper-cased. Unmatched rows are kept in `_unmatched` and retried next run. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Unmatched Vertex rows, retried each run | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Earlier staged rows with no matching `public.fact_transaction`; unioned with the stage (excluding `%_CON`/`%_TKT`), retried each run and deleted once matched. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -2706,32 +2715,35 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`raw_import_cache.refund`"]
-  n4["`public.fact_transaction`"]
-  n5["`public.fact_sales_fee_tax (purchase row)`"]
-  n6["`public.fact_return`"]
-  n7["`public.fact_sales_fee_tax (refund row)`"]
-  n8["`analytics.transactions_data_source`"]
-  n0 --> n5
-  n1 --> n5
-  n2 --> n4
-  n3 --> n6
-  n4 --> n5
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`raw_import_cache.refund`"]
+  n5["`public.fact_transaction`"]
+  n6["`public.fact_sales_fee_tax (purchase row)`"]
+  n7["`public.fact_return`"]
+  n8["`public.fact_sales_fee_tax (refund row)`"]
+  n9["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n6
+  n2 --> n6
+  n3 --> n5
+  n4 --> n7
   n5 --> n6
-  n6 --> n7
+  n6 --> n8
   n7 --> n8
+  n8 --> n9
 ```
 
-**Notes:** This refund field copies the original purchase's sales-fee tax through `public.fact_return` (the same UPDATE is repeated over `public.fact_concession_return` for concession refunds). Line-item-1 rows reach `public.fact_sales_fee_tax` through temporary `#NEW_TRANSACTIONS`; temporary `#transactionSalesTax` supports the Analytics update. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** This refund field copies the original purchase's sales-fee tax through `public.fact_return` (the same UPDATE is repeated over `public.fact_concession_return` for concession refunds). Line-item-1 rows reach `public.fact_sales_fee_tax` through temporary `#NEW_TRANSACTIONS`; temporary `#transactionSalesTax` supports the Analytics update. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for sales_fee_tax_amount_for_returned_purchase</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Staged Vertex rows | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Loaded from `data_lake.salestaxtransaction` (Vertex results) where status='OK', document_number is not like `%_con`/`%_tkt`, and load_date > last_max_date; `document_number` is upper-cased. Unmatched rows are kept in `_unmatched` and retried next run. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date | varchar; int; numeric(19,4); timestamp | Unmatched Vertex rows, retried each run | 0.35 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Earlier staged rows with no matching `public.fact_transaction`; unioned with the stage (excluding `%_CON`/`%_TKT`), retried each run and deleted once matched. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -3586,26 +3598,29 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`public.fact_transaction`"]
-  n4["`public.fact_sales_fee_tax`"]
-  n5["`analytics.transactions_data_source`"]
-  n0 --> n4
-  n1 --> n4
-  n2 --> n3
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`public.fact_transaction`"]
+  n5["`public.fact_sales_fee_tax`"]
+  n6["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n5
+  n2 --> n5
   n3 --> n4
   n4 --> n5
+  n5 --> n6
 ```
 
-**Notes:** Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for ticket_tax_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Staged Vertex tax rows | 1.65 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Loaded from `data_lake.salestaxtransaction` (Vertex results) where `status='OK'`, `document_number` not like `%_con`/`%_tkt`, `load_date > last watermark`. `document_number` is upper-cased. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Earlier Vertex rows that had no matching fact_transaction yet; retried each run | 1.65 | Third-party | [#L198](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql#L198) | [conditional] Unioned with stg, excluding `%_CON`/`%_TKT`. Rows are deleted once matched. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -3619,35 +3634,38 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.transactionItem`"]
-  n1["`raw_import_cache.stgsalestaxtransaction`"]
-  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n3["`raw_import_cache.transaction`"]
-  n4["`public.fact_transaction_item`"]
-  n5["`warehouse_loader.fact_transaction_base`"]
-  n6["`warehouse_loader.fact_transaction_item_aggregate`"]
-  n7["`public.fact_transaction`"]
-  n8["`public.fact_sales_fee_tax`"]
-  n9["`analytics.transactions_data_source`"]
-  n0 --> n4
-  n1 --> n8
-  n2 --> n8
-  n3 --> n5
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.transactionItem`"]
+  n2["`raw_import_cache.stgsalestaxtransaction`"]
+  n3["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n4["`raw_import_cache.transaction`"]
+  n5["`public.fact_transaction_item`"]
+  n6["`warehouse_loader.fact_transaction_base`"]
+  n7["`warehouse_loader.fact_transaction_item_aggregate`"]
+  n8["`public.fact_transaction`"]
+  n9["`public.fact_sales_fee_tax`"]
+  n10["`analytics.transactions_data_source`"]
+  n0 --> n2
+  n1 --> n5
+  n2 --> n9
+  n3 --> n9
   n4 --> n6
   n5 --> n7
-  n6 --> n7
+  n6 --> n8
   n7 --> n8
-  n7 --> n9
   n8 --> n9
+  n8 --> n10
+  n9 --> n10
 ```
 
-**Notes:** Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `#transaction_item_aggregate` (item totals) is also temporary. `warehouse_loader.fact_transaction_base` is shown because `public.dim_transaction_type`, joined on its `transaction_type_key`, decides whether the item aggregate is joined (refund rows get NULL). Analytics reads `public.fact_transaction.ticket_sales_amount` directly and subtracts the Vertex ticket tax.
+**Notes:** Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `#transaction_item_aggregate` (item totals) is also temporary. `warehouse_loader.fact_transaction_base` is shown because `public.dim_transaction_type`, joined on its `transaction_type_key`, decides whether the item aggregate is joined (refund rows get NULL). Analytics reads `public.fact_transaction.ticket_sales_amount` directly and subtracts the Vertex ticket tax. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for pre_tax_ticket_sales_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.transactionItem` | 1 row / transaction_guid + item_guid | Item_qy | integer | Item quantity | 2 | Backend | [#L6](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L6); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction_Item` joined to `tblTransaction`; half-hourly window on the transaction `create_dm`. |
 | `raw_import_cache.transactionItem` | 1 row / transaction_guid + item_guid | Item_at | numeric(10,4) | Item price | 8.00 | Backend | [#L7](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L7); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transactionItem.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction_Item` joined to `tblTransaction`; half-hourly window on the transaction `create_dm`. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Vertex line-item tax | 1.65 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Line item 2 only (see 124); staged from `data_lake.salestaxtransaction`. |
@@ -3667,32 +3685,35 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`raw_import_cache.refund`"]
-  n4["`public.fact_transaction`"]
-  n5["`public.fact_sales_fee_tax (refund row)`"]
-  n6["`public.fact_return`"]
-  n7["`public.fact_sales_fee_tax (purchase row)`"]
-  n8["`analytics.transactions_data_source`"]
-  n0 --> n5
-  n1 --> n5
-  n2 --> n4
-  n3 --> n6
-  n4 --> n5
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`raw_import_cache.refund`"]
+  n5["`public.fact_transaction`"]
+  n6["`public.fact_sales_fee_tax (refund row)`"]
+  n7["`public.fact_return`"]
+  n8["`public.fact_sales_fee_tax (purchase row)`"]
+  n9["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n6
+  n2 --> n6
+  n3 --> n5
+  n4 --> n7
   n5 --> n6
-  n6 --> n7
+  n6 --> n8
   n7 --> n8
+  n8 --> n9
 ```
 
-**Notes:** No nonzero production examples were found in the audit snapshot; the sign follows the negative-sum rule. Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** No nonzero production examples were found in the audit snapshot; the sign follows the negative-sum rule. Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for returned_ticket_tax_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Vertex line-item tax on the refund document | (see 127) | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Line item 2 on Refund/Exchange documents. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Unmatched Vertex rows, retried each run | (see 127) | Third-party | [#L198](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql#L198) | [conditional] Earlier staged rows with no matching `public.fact_transaction`; unioned with the stage (excluding `%_CON`/`%_TKT`), retried each run and deleted once matched. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -3709,30 +3730,33 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.stgsalestaxtransaction`"]
-  n1["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n2["`raw_import_cache.transaction`"]
-  n3["`raw_import_cache.refund`"]
-  n4["`public.fact_return`"]
-  n5["`public.fact_transaction`"]
-  n6["`public.fact_sales_fee_tax`"]
-  n7["`analytics.transactions_data_source`"]
-  n0 --> n6
-  n1 --> n6
-  n2 --> n5
-  n3 --> n4
-  n4 --> n6
-  n5 --> n6
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.stgsalestaxtransaction`"]
+  n2["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n3["`raw_import_cache.transaction`"]
+  n4["`raw_import_cache.refund`"]
+  n5["`public.fact_return`"]
+  n6["`public.fact_transaction`"]
+  n7["`public.fact_sales_fee_tax`"]
+  n8["`analytics.transactions_data_source`"]
+  n0 --> n1
+  n1 --> n7
+  n2 --> n7
+  n3 --> n6
+  n4 --> n5
+  n5 --> n7
   n6 --> n7
+  n7 --> n8
 ```
 
-**Notes:** Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `#TICKET_TAX_BASE` matches refunds to purchases through `public.fact_return` and uses `COALESCE(purchase.ticket_sales_amount, own ticket_sales_amount)`. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `#TICKET_TAX_BASE` matches refunds to purchases through `public.fact_return` and uses `COALESCE(purchase.ticket_sales_amount, own ticket_sales_amount)`. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for ticket_tax_return_amount</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Staged Vertex tax rows | 0.0000 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Staged from `data_lake.salestaxtransaction`; filters as in 124. |
 | `raw_import_cache.stgsalestaxtransaction_unmatched` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Unmatched Vertex rows, retried each run | 0.0000 | Third-party | [#L198](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql#L198) | [conditional] Excludes `%_CON`/`%_TKT`. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
@@ -3748,32 +3772,35 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  n0["`raw_import_cache.transaction`"]
-  n1["`raw_import_cache.refund`"]
-  n2["`raw_import_cache.stgsalestaxtransaction`"]
-  n3["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
-  n4["`public.fact_transaction`"]
-  n5["`public.fact_sales_fee_tax (purchase row)`"]
-  n6["`public.fact_return`"]
-  n7["`public.fact_sales_fee_tax (refund row)`"]
-  n8["`analytics.transactions_data_source`"]
-  n0 --> n4
-  n1 --> n6
-  n2 --> n5
-  n3 --> n5
-  n4 --> n5
+  n0["`data_lake.salestaxtransaction`"]
+  n1["`raw_import_cache.transaction`"]
+  n2["`raw_import_cache.refund`"]
+  n3["`raw_import_cache.stgsalestaxtransaction`"]
+  n4["`raw_import_cache.stgsalestaxtransaction_unmatched`"]
+  n5["`public.fact_transaction`"]
+  n6["`public.fact_sales_fee_tax (purchase row)`"]
+  n7["`public.fact_return`"]
+  n8["`public.fact_sales_fee_tax (refund row)`"]
+  n9["`analytics.transactions_data_source`"]
+  n0 --> n3
+  n1 --> n5
+  n2 --> n7
+  n3 --> n6
+  n4 --> n6
   n5 --> n6
-  n6 --> n7
+  n6 --> n8
   n7 --> n8
+  n8 --> n9
 ```
 
-**Notes:** This refund field copies the original purchase tax through `public.fact_return`. Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load.
+**Notes:** This refund field copies the original purchase tax through `public.fact_return`. Temporary `#TICKET_TAX_BASE` (ticket base per transaction, using the parent purchase for refunds), `#NEW_TRANSACTIONS_TICKET` (line item 2, latest load_date per document) and `#transactionSalesTax` (180-day Analytics update) are excluded from the permanent flow. `public.dim_transaction_type` is joined to `public.fact_transaction` on `transaction_type_key`; its `transaction_type_id` decides the Refund/Exchange branch of the tax load. Temporary `#salestax_transaction` and `#salestaxtransaction_parquet` (in `transactions.sql`) build `data_lake.salestaxtransaction` from the Vertex result file; both are excluded from the permanent flow.
 
 <details>
 <summary>Lineage table for ticket_tax_amount_for_returned_purchase</summary>
 
 | Redshift Table | Table Grain | Column Name | Data Type | Description | Example Value | Source | GitHub Link | Logic Explanation |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `data_lake.salestaxtransaction` | 1 row / document_number + lineitem_number + load_date | document_number; lineitem_number; total_lineitem_tax; load_date; status | varchar(50); int; numeric(19,4); varchar; varchar(50) | Vertex sales-tax results in the data lake | 0.35 | Third-party | [#L31-L64](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions.sql#L31-L64) | [conditional] The Vertex result file is copied into a temporary table; rows with a blank `error_text` are unloaded as Parquet to the data-lake path that this external table reads, with `load_date` set to the load time. |
 | `raw_import_cache.transaction` | 1 row / transaction_guid | transaction_guid; Transaction_tp | char(37); varchar(40) | Transaction id and type | —; POSS-Vista Ticket Purchase | Backend | [#L2-L3](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/extractTicketingTables/warehouse_raw_import_cache_transaction.sql#L2-L3); [#L16-L18](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_half_hourly/sql/copyTicketingTables/warehouse_raw_import_cache_transaction.sql#L16-L18) | [passthrough] From MSSQL `tblTransaction`; `Transaction_tp` is the raw value behind `public.fact_transaction.transaction_type_key` (set in the base load), which joins `dim_transaction_type`. |
 | `raw_import_cache.refund` | 1 row / refund line (Refund_GUID + Transaction_GUID) | Refund_GUID; Transaction_GUID | varchar; varchar | Refund → purchase mapping | — | Backend | [#L3-L4](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/extractTicketingTables/refund.sql#L3-L4); [#L18-L20](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/warehouse_ticketing_hourly/sql/copyTicketingTables/refund.sql#L18-L20) | [lookup] From MSSQL `tblRefund`; supplies the refund-to-purchase mapping grouped into `public.fact_return`. |
 | `raw_import_cache.stgsalestaxtransaction` | 1 row / document_number + lineitem_number + load_date | total_lineitem_tax | numeric(19,4) | Staged Vertex tax rows | 1.65 | Third-party | [transactions_load.sql](https://github.com/fandango/dataeng_datawarehouse/blob/master/dags/ticketing/salestax/sql/transactions_load.sql) | [conditional] Loaded from `data_lake.salestaxtransaction` (Vertex results) where `status='OK'`, `document_number` not like `%_con`/`%_tkt`, `load_date > last watermark`; line item 2 feeds the purchase row's `pr_ticket_tax_amount` (see 124). |
